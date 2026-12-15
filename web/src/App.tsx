@@ -27,7 +27,7 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
-          <Route path="/" element={<Navigate to="/pay" replace />} />
+          <Route path="/" element={<Navigate to="/dashboard" replace />} />
           <Route
             element={
               <Protected>
