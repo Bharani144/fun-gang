@@ -20,7 +20,7 @@ const rs = (n: number) => "₹" + n.toLocaleString("en-IN");
 // Labels for every type (old records of any type still display correctly)
 const typeLabel: Record<TxType, string> = {
   opening: "Opening Balance",
-  income: "Other Income",
+  income: "Treat",
   expense: "Other Expense",
   contribution: "Contribution",
   trip_expense: "Trip Expense",
@@ -40,6 +40,16 @@ export default function Fund() {
   const [saving, setSaving] = useState(false);
   const [view, setView] = useState<"contributions" | "expenses">("contributions");
   const [openTrip, setOpenTrip] = useState<string | null>(null); // trip whose expenses are shown
+
+  // Treat amount (money given by a family or bachelor)
+  const [people, setPeople] = useState<{ key: string; name: string; type: "family" | "bachelor" }[]>([]);
+  const [showTreat, setShowTreat] = useState(false);
+  const [treatWho, setTreatWho] = useState("");
+  const [treatAmount, setTreatAmount] = useState("");
+  const [treatDate, setTreatDate] = useState(format(new Date(), "yyyy-MM-dd"));
+  const [treatPin, setTreatPin] = useState("");
+  const [treatError, setTreatError] = useState("");
+  const [treatSaving, setTreatSaving] = useState(false);
 
   // edit an expense
   const [editTx, setEditTx] = useState<Tx | null>(null);
@@ -124,12 +134,31 @@ export default function Fund() {
     loadTrips();
   }, [loadTrips]);
 
+  // Families and bachelors, for the "who gave the treat" dropdown
+  useEffect(() => {
+    (async () => {
+      const [f, b] = await Promise.all([
+        supabase.from("families").select("id, family_name").order("family_name"),
+        supabase.from("bachelors").select("id, bachelor_name").order("bachelor_name"),
+      ]);
+      setPeople([
+        ...(f.data || []).map((x) => ({
+          key: `family:${x.id}`, name: x.family_name as string, type: "family" as const,
+        })),
+        ...(b.data || []).map((x) => ({
+          key: `bachelor:${x.id}`, name: x.bachelor_name as string, type: "bachelor" as const,
+        })),
+      ]);
+    })();
+  }, []);
+
   const sum = (t: TxType) =>
     txs.filter((x) => x.transaction_type === t).reduce((s, x) => s + x.amount, 0);
 
   const contributions = sum("contribution");
   const tripExpenses = sum("trip_expense");
   const otherExpenses = sum("expense");
+  const treats = sum("income");
   // Balance still counts every record type so it always stays correct,
   // even though the opening / income / refund cards are no longer shown.
   const balance =
@@ -258,6 +287,46 @@ export default function Fund() {
       .sort((a, b) => b.latest.localeCompare(a.latest));
   }, [txs, search]);
 
+  function openTreat() {
+    setTreatWho("");
+    setTreatAmount("");
+    setTreatPin("");
+    setTreatError("");
+    setTreatDate(format(new Date(), "yyyy-MM-dd"));
+    setShowTreat(true);
+  }
+
+  // A treat is saved as income, so it is added to the available fund balance
+  async function saveTreat(e: React.FormEvent) {
+    e.preventDefault();
+    setTreatError("");
+    const amt = Number(treatAmount);
+    const who = people.find((p) => p.key === treatWho);
+    if (!who) return setTreatError("Select who gave the treat.");
+    if (!amt || amt <= 0) return setTreatError("Enter an amount above 0.");
+    if (!treatDate) return setTreatError("Pick a date.");
+    if (!treatPin) return setTreatError("Enter the admin PIN.");
+
+    setTreatSaving(true);
+    const { data, error: rpcErr } = await supabase.rpc("add_fund_record", {
+      p_pin: treatPin,
+      p_type: "income",
+      p_category: "Other",
+      p_description: `Treat from ${who.name}`,
+      p_amount: amt,
+      p_date: treatDate,
+      p_by: actor,
+    });
+    setTreatSaving(false);
+    setTreatPin("");
+    if (rpcErr) return setTreatError("Save failed: " + rpcErr.message);
+    if (!data?.ok) return setTreatError(data?.error || "Save failed.");
+    setShowTreat(false);
+    setView("contributions");
+    setMsg(`Treat of ${rs(amt)} from ${who.name} added to the fund.`);
+    load();
+  }
+
   function openEdit(t: Tx) {
     setEditTx(t);
     setEditTrip(t.category);
@@ -348,6 +417,7 @@ export default function Fund() {
 
   const summary = [
     { label: "Verified Contributions", value: contributions },
+    { label: "Treat Amount", value: treats },
     { label: "Trip Expenses", value: tripExpenses },
     { label: "Other Expenses", value: otherExpenses },
   ];
@@ -356,12 +426,20 @@ export default function Fund() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-slate-800">Fund Management</h1>
-        <button
-          onClick={openForm}
-          className="flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-semibold rounded-xl px-4 py-3"
-        >
-          <Plus size={20} /> Add Record
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={openTreat}
+            className="flex items-center gap-2 bg-teal-500 hover:bg-teal-600 text-white font-semibold rounded-xl px-4 py-3"
+          >
+            <Plus size={20} /> Add Treat
+          </button>
+          <button
+            onClick={openForm}
+            className="flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white font-semibold rounded-xl px-4 py-3"
+          >
+            <Plus size={20} /> Add Expense
+          </button>
+        </div>
       </div>
 
       <div className="bg-gradient-to-r from-teal-500 to-sky-600 rounded-3xl p-6 text-white mb-4">
@@ -369,7 +447,7 @@ export default function Fund() {
         <p className="text-4xl font-extrabold">{rs(balance)}</p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
         {summary.map((s) => (
           <div key={s.label} className="bg-white rounded-2xl shadow-sm p-4">
             <p className="text-slate-500 text-sm">{s.label}</p>
@@ -639,6 +717,70 @@ export default function Fund() {
               className="w-full rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold py-3 text-lg disabled:opacity-60"
             >
               {saving ? "Saving..." : "Save Expenses"}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Add treat */}
+      {showTreat && (
+        <div className="fixed inset-0 bg-black/40 flex items-end md:items-center justify-center z-50">
+          <form
+            onSubmit={saveTreat}
+            className="bg-white w-full md:max-w-lg rounded-t-3xl md:rounded-3xl p-6 max-h-[92vh] overflow-y-auto space-y-4"
+          >
+            <div className="flex justify-between items-center">
+              <h2 className="text-xl font-bold text-slate-800">Add Treat Amount</h2>
+              <button type="button" onClick={() => setShowTreat(false)} aria-label="Close">
+                <X size={24} />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Who gave the treat?</label>
+              <select className={inputClass} value={treatWho} onChange={(e) => setTreatWho(e.target.value)}>
+                <option value="">Select family or bachelor</option>
+                <optgroup label="Families">
+                  {people.filter((p) => p.type === "family").map((p) => (
+                    <option key={p.key} value={p.key}>{p.name}</option>
+                  ))}
+                </optgroup>
+                <optgroup label="Bachelors">
+                  {people.filter((p) => p.type === "bachelor").map((p) => (
+                    <option key={p.key} value={p.key}>{p.name}</option>
+                  ))}
+                </optgroup>
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Treat amount (₹)</label>
+              <input className={inputClass} inputMode="numeric" value={treatAmount}
+                onChange={(e) => setTreatAmount(e.target.value.replace(/\D/g, ""))} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Date</label>
+              <input type="date" className={inputClass} value={treatDate} onChange={(e) => setTreatDate(e.target.value)} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Admin PIN</label>
+              <input
+                type="password"
+                className={inputClass}
+                inputMode="numeric"
+                autoComplete="off"
+                value={treatPin}
+                onChange={(e) => setTreatPin(e.target.value.replace(/\D/g, ""))}
+              />
+            </div>
+
+            {treatError && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{treatError}</p>}
+
+            <button
+              type="submit"
+              disabled={treatSaving}
+              className="w-full rounded-xl bg-teal-500 hover:bg-teal-600 text-white font-semibold py-3 text-lg disabled:opacity-60"
+            >
+              {treatSaving ? "Saving..." : "Save Treat"}
             </button>
           </form>
         </div>
